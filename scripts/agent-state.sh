@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# Records a coding agent's status on its tmux pane so the sidebar can show it.
-# Called from agent hooks/plugins: agent-state.sh working|waiting|idle|clear
+# Records a coding agent's status and/or context usage on its tmux pane so the
+# sidebar can show it.
+# Called from agent hooks/plugins:
+#   agent-state.sh working|waiting|idle [pct|clear]
+#   agent-state.sh context <pct|clear>
+#   agent-state.sh clear
 # Always exits 0 and prints nothing, so it can never block or alter the agent.
 
 state=${1:-}
+ctx_arg=${2-}
 [[ -t 0 ]] || cat >/dev/null # drain the hook's JSON payload
 [[ -n ${TMUX:-} && -n ${TMUX_PANE:-} ]] || exit 0
 
@@ -22,16 +27,48 @@ agent_pid() {
 	echo "$pid"
 }
 
-# The option is set synchronously so back-to-back hook calls can't be applied
+# Rounds a non-negative integer or decimal to an integer percentage in 0..100.
+normalize_pct() {
+	local raw=$1 int frac
+	[[ $raw =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
+	int=$((10#${raw%%.*}))
+	if [[ $raw == *.* ]]; then
+		frac=${raw#*.}
+		((10#${frac:0:1} >= 5)) && int=$((int + 1))
+	fi
+	((int > 100)) && int=100
+	printf '%d' "$int"
+}
+
+# Options are set synchronously so back-to-back hook calls can't be applied
 # out of order; only the sidebar redraw runs in the background.
 case $state in
 working | waiting | idle)
-	tmux set-option -p -t "$TMUX_PANE" @herdr_agent "$state" \; \
-		set-option -p -t "$TMUX_PANE" @herdr_agent_pid "$(agent_pid)" >/dev/null 2>&1
+	args=(
+		set-option -p -t "$TMUX_PANE" @herdr_agent "$state" \;
+		set-option -p -t "$TMUX_PANE" @herdr_agent_pid "$(agent_pid)"
+	)
+	if [[ $ctx_arg == clear ]]; then
+		args+=(\; set-option -pu -t "$TMUX_PANE" @herdr_agent_ctx)
+	elif [[ -n $ctx_arg ]] && pct=$(normalize_pct "$ctx_arg"); then
+		args+=(\; set-option -p -t "$TMUX_PANE" @herdr_agent_ctx "$pct")
+	fi
+	tmux "${args[@]}" >/dev/null 2>&1
+	;;
+context)
+	if [[ $ctx_arg == clear ]]; then
+		tmux set-option -pu -t "$TMUX_PANE" @herdr_agent_ctx >/dev/null 2>&1
+	elif pct=$(normalize_pct "$ctx_arg"); then
+		tmux set-option -p -t "$TMUX_PANE" @herdr_agent_ctx "$pct" \; \
+			set-option -p -t "$TMUX_PANE" @herdr_agent_pid "$(agent_pid)" >/dev/null 2>&1
+	else
+		exit 0
+	fi
 	;;
 clear)
 	tmux set-option -pu -t "$TMUX_PANE" @herdr_agent \; \
-		set-option -pu -t "$TMUX_PANE" @herdr_agent_pid >/dev/null 2>&1
+		set-option -pu -t "$TMUX_PANE" @herdr_agent_pid \; \
+		set-option -pu -t "$TMUX_PANE" @herdr_agent_ctx >/dev/null 2>&1
 	;;
 *) exit 0 ;;
 esac

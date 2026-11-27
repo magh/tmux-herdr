@@ -1,4 +1,4 @@
-// tmux-herdr: reports pi's working/waiting/idle status to the tmux sidebar.
+// tmux-herdr: reports pi's working/waiting/idle status and context usage to the tmux sidebar.
 // Installed by tmux-herdr's install-agent-hooks.sh; reinstalling overwrites it.
 // @ts-nocheck
 
@@ -15,6 +15,7 @@ export default function (pi) {
   let active = false;
   let prompts = 0;
   let last;
+  let lastCtx = "";
 
   function report(state) {
     if (state === last) {
@@ -22,6 +23,25 @@ export default function (pi) {
     }
     last = state;
     spawnSync(AGENT_STATE, [state], { stdio: "ignore", timeout: 5000 });
+  }
+
+  function reportContext(ctx) {
+    if (!tui) {
+      return;
+    }
+    const usage = ctx?.getContextUsage?.();
+    const pct =
+      typeof usage?.percent === "number" && Number.isFinite(usage.percent)
+        ? String(Math.max(0, Math.min(100, Math.round(usage.percent))))
+        : "";
+    if (pct === lastCtx) {
+      return;
+    }
+    lastCtx = pct;
+    spawnSync(AGENT_STATE, ["context", pct || "clear"], {
+      stdio: "ignore",
+      timeout: 5000,
+    });
   }
 
   function publish() {
@@ -38,6 +58,7 @@ export default function (pi) {
     tui = true;
     active = ctx?.isIdle?.() === false;
     publish();
+    reportContext(ctx);
   });
 
   pi.on("agent_start", () => {
@@ -45,13 +66,30 @@ export default function (pi) {
     publish();
   });
 
+  pi.on("turn_end", (_event, ctx) => {
+    reportContext(ctx);
+  });
+
   // agent_settled fires once no retry, compaction or queued work will follow.
   pi.on("agent_settled", (_event, ctx) => {
+    reportContext(ctx);
     if (ctx?.isIdle?.() === false) {
       return;
     }
     active = false;
     publish();
+  });
+
+  pi.on("session_compact", (_event, ctx) => {
+    reportContext(ctx);
+  });
+
+  pi.on("session_tree", (_event, ctx) => {
+    reportContext(ctx);
+  });
+
+  pi.on("model_select", (_event, ctx) => {
+    reportContext(ctx);
   });
 
   // Blocking extension dialogs (confirm/select/input), e.g. permission gates.
@@ -67,6 +105,7 @@ export default function (pi) {
 
   pi.on("session_shutdown", () => {
     if (tui) {
+      lastCtx = "";
       report("clear");
     }
   });

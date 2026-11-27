@@ -78,19 +78,24 @@ scripts/install-agent-hooks.sh --uninstall
 
 Restart running agent sessions afterwards. What gets installed:
 
-| Agent    | Integration                                                                                      |
-| -------- | ------------------------------------------------------------------------------------------------ |
-| copilot  | `~/.copilot/hooks/tmux-herdr.json`                                                               |
-| codex    | hooks block in `~/.codex/config.toml` (backup kept as `.bak`); Codex asks to trust them on next start |
-| claude   | hooks merged into `~/.claude/settings.json` (backup kept as `.bak`)                               |
-| opencode | plugin `~/.config/opencode/plugins/tmux-herdr.js`                   |
-| pi       | extension `~/.pi/agent/extensions/tmux-herdr.ts`                    |
-| hermes   | shell hooks block in `~/.hermes/config.yaml`; Hermes asks you to approve each hook on first use |
+| Agent    | Integration                                                                                      | Context % |
+| -------- | ------------------------------------------------------------------------------------------------ | --------- |
+| copilot  | `~/.copilot/hooks/tmux-herdr.json` + `statusLine` wrapper in `~/.copilot/settings.json`          | yes       |
+| codex    | hooks block in `~/.codex/config.toml` (backup kept as `.bak`); Codex asks to trust them on next start | yes       |
+| claude   | hooks and `statusLine` wrapper merged into `~/.claude/settings.json` (backup kept as `.bak`)     | yes       |
+| opencode | plugin `~/.config/opencode/plugins/tmux-herdr.js`                                                | yes       |
+| pi       | extension `~/.pi/agent/extensions/tmux-herdr.ts`                                                 | yes       |
+| hermes   | shell hooks block in `~/.hermes/config.yaml`; Hermes asks you to approve each hook on first use  | no        |
 
 Without the hooks, agents are still detected (Copilot by its pane title, the
 others by process name) but shown as `◌`.
 
-The integrations call `scripts/agent-state.sh working|waiting|idle|clear`,
+For Copilot CLI and Claude Code, context usage is captured by wrapping
+`statusLine` in `settings.json`; if you already have a custom `statusLine`
+command, herdr chains it and restores the original config on `--uninstall`.
+
+The integrations call `scripts/agent-state.sh working|waiting|idle|clear`
+(and `scripts/agent-state.sh context <0-100|clear>` for context usage),
 which records the state on the tmux pane, so any other tool can report its
 status the same way.
 
@@ -114,8 +119,9 @@ set -g @herdr-active-style 'fg=black,bg=green,bold'
 set -g @herdr-header-style bold
 ```
 
-Agent status icons and styles (`working`, `waiting`, `idle`, `running`) and the
-shell and busy indicators; set an icon to `none` to hide it:
+Agent status icons and styles (`working`, `waiting`, `idle`, `running`),
+context usage display/thresholds, and the shell and busy indicators; set an
+icon to `none` to hide it:
 
 ```tmux
 set -g @herdr-agent-waiting-icon '●'
@@ -123,6 +129,12 @@ set -g @herdr-agent-waiting-style 'fg=brightred,bold'
 set -g @herdr-agent-working-style 'fg=brightyellow,bold'
 set -g @herdr-agent-idle-style 'fg=brightgreen,bold'
 set -g @herdr-agent-running-icon '◌'
+set -g @herdr-agent-context on                    # show context % next to icon (default: on)
+set -g @herdr-agent-context-style 'dim'           # style below warn threshold
+set -g @herdr-agent-context-warn 60               # warning threshold (%)
+set -g @herdr-agent-context-warn-style 'fg=brightyellow'
+set -g @herdr-agent-context-high 80               # high threshold (%)
+set -g @herdr-agent-context-high-style 'fg=brightred,bold'
 set -g @herdr-busy-style 'fg=brightmagenta,bold'
 set -g @herdr-shell-icon '$'
 set -g @herdr-shell-style dim

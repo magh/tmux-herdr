@@ -19,13 +19,19 @@ session_id=
 declare -a row_window=()
 declare -A agent_icons=() agent_styles=()
 icon_w=0
+show_context=on
+ctx_style=dim
+ctx_warn=60
+ctx_warn_style=fg=brightyellow
+ctx_high=80
+ctx_high_style=fg=brightred,bold
 
-# Per pane "state/command/pid " tokens: state and agent pid come from pane
-# options set by agent hooks, else "running" if the pane looks like a known
+# Per pane "state/pid/ctx/command " tokens: state, pid and context % come from
+# pane options set by agent hooks, else "running" if the pane looks like a known
 # agent (Copilot runs as node, so it's matched by title). Sidebar panes are
 # skipped.
 AGENT_DETECT='#{||:#{m:*GitHub Copilot,#{pane_title}},#{m/r:^(claude|codex|opencode|pi|hermes)$,#{pane_current_command}}}'
-AGENT_FORMAT="#{P:#{?@herdr_sidebar,,#{?@herdr_agent,#{@herdr_agent},#{?${AGENT_DETECT},running,none}}/#{pane_current_command}/#{@herdr_agent_pid} }}"
+AGENT_FORMAT="#{P:#{?@herdr_sidebar,,#{?@herdr_agent,#{@herdr_agent},#{?${AGENT_DETECT},running,none}}/#{@herdr_agent_pid}/#{@herdr_agent_ctx}/#{pane_current_command} }}"
 SHELL_RE='^-?(ba|z|fi|k|tc|c|da|nu|a)?sh$'
 
 trap 'dirty=1' USR1 WINCH
@@ -92,22 +98,31 @@ sgr() {
 	REPLY=${sgr_cache[$1]}
 }
 
-# Reduces the per-pane tokens of a window to one state:
+# Reduces the per-pane tokens of a window to one state (REPLY) and optional
+# context percentage (REPLY_CTX):
 # waiting > working > idle > running (Copilot detected by title, state
 # unknown) > busy (some other program is running) > shell (every pane is at
 # a shell prompt).
 # Hook states are stale once the agent pid is gone; title matches are stale
 # once the pane is back at a shell prompt.
 window_agent_state() {
-	local token state cmd pid best='' rank best_rank=0 any=0
+	local token state pid ctx cmd best='' best_ctx='' max_ctx='' rank best_rank=0 any=0
 	for token in $1; do
-		IFS=/ read -r state cmd pid <<<"$token"
+		IFS=/ read -r state pid ctx cmd <<<"$token"
 		any=1
 		if [[ $state == running ]]; then
-			[[ $cmd =~ $SHELL_RE ]] && state=none
+			if [[ $cmd =~ $SHELL_RE ]]; then
+				state=none ctx=''
+			elif [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null; then
+				ctx=''
+			fi
 		elif [[ $state != none && -n $pid ]]; then
-			kill -0 "$pid" 2>/dev/null || state=none
+			if ! kill -0 "$pid" 2>/dev/null; then
+				state=none ctx=''
+			fi
 		fi
+		[[ $state == none ]] && ctx=''
+		[[ $ctx =~ ^[0-9]+$ ]] || ctx=''
 		[[ $state == none && ! $cmd =~ $SHELL_RE ]] && state=busy
 		case $state in
 		waiting) rank=5 ;;
@@ -117,10 +132,22 @@ window_agent_state() {
 		busy) rank=1 ;;
 		*) rank=0 ;;
 		esac
-		((rank > best_rank)) && best=$state best_rank=$rank
+		if [[ -n $ctx ]] && ((rank >= 2)); then
+			if [[ -z $max_ctx ]] || ((10#$ctx > 10#$max_ctx)); then
+				max_ctx=$ctx
+			fi
+		fi
+		if ((rank > best_rank)); then
+			best=$state best_rank=$rank best_ctx=$ctx
+		elif ((rank == best_rank && rank >= 2)) && [[ -n $ctx ]]; then
+			if [[ -z $best_ctx ]] || ((10#$ctx > 10#$best_ctx)); then
+				best_ctx=$ctx
+			fi
+		fi
 	done
 	[[ -z $best ]] && ((any)) && best=shell
 	REPLY=$best
+	REPLY_CTX=${best_ctx:-$max_ctx}
 }
 
 render() {
@@ -157,6 +184,7 @@ render() {
 	((icon_w > 0)) && label_w=$((width - icon_w - 1))
 
 	local index is_active flags agents name marks text icon cell_sgr active_line=0
+	local agent_state agent_ctx row_label_w ctx_cell ctx_sgr ctx_spec min_label
 	while IFS='|' read -r index is_active flags agents name; do
 		if ((is_active)); then
 			active_line=${#lines[@]}
@@ -165,19 +193,50 @@ render() {
 			sgrs+=("$normal_sgr")
 		fi
 
+		agent_state='' agent_ctx=''
+		if ((icon_w > 0)) || [[ $show_context == on ]]; then
+			window_agent_state "$agents"
+			agent_state=$REPLY
+			agent_ctx=$REPLY_CTX
+		fi
+
 		marks=${flags//[*-]/}
+		row_label_w=$label_w
+		ctx_cell='' ctx_sgr=''
+		if [[ $show_context == on && -n $agent_ctx ]]; then
+			ctx_cell="${agent_ctx}% "
+			min_label=4
+			[[ -n $marks ]] && min_label=$((${#marks} + 5))
+			if ((row_label_w - ${#ctx_cell} >= min_label)); then
+				row_label_w=$((row_label_w - ${#ctx_cell}))
+				if ((10#$agent_ctx >= ctx_high)); then
+					ctx_spec=$ctx_high_style
+				elif ((10#$agent_ctx >= ctx_warn)); then
+					ctx_spec=$ctx_warn_style
+				else
+					ctx_spec=$ctx_style
+				fi
+				sgr "${style:-default},${ctx_spec}" && ctx_sgr=$REPLY
+			else
+				ctx_cell=''
+			fi
+		fi
+
 		if [[ -n $marks ]]; then
-			text="$(fit " ${index} ${name}" $((label_w - ${#marks} - 2))) ${marks} "
+			text="$(fit " ${index} ${name}" $((row_label_w - ${#marks} - 2))) ${marks} "
 		else
-			text="$(fit " ${index} ${name}" $((label_w - 1))) "
+			text="$(fit " ${index} ${name}" $((row_label_w - 1))) "
+		fi
+
+		if [[ -n $ctx_cell ]]; then
+			text+="${RESET}${ctx_sgr}${ctx_cell}"
 		fi
 
 		if ((icon_w > 0)); then
-			window_agent_state "$agents"
 			icon='' cell_sgr=$normal_sgr
-			if [[ -n $REPLY && ${agent_icons[$REPLY]} != none ]]; then
-				icon=${agent_icons[$REPLY]}
-				sgr "${style:-default},${agent_styles[$REPLY]}" && cell_sgr=$REPLY
+			if [[ -n $agent_state && ${agent_icons[$agent_state]} != none ]]; then
+				icon=${agent_icons[$agent_state]}
+				sgr "${style:-default},${agent_styles[$agent_state]}" && cell_sgr=$REPLY
 			fi
 			text+="${RESET}${cell_sgr}$(fit "$icon" "$icon_w") "
 		fi
@@ -207,16 +266,24 @@ render() {
 load_agent_options() {
 	local values
 	values=$(tmux display-message -p -t "$pane" \
-		'#{@herdr-agent-working-icon}|#{@herdr-agent-working-style}|#{@herdr-agent-waiting-icon}|#{@herdr-agent-waiting-style}|#{@herdr-agent-idle-icon}|#{@herdr-agent-idle-style}|#{@herdr-agent-running-icon}|#{@herdr-agent-running-style}|#{@herdr-shell-icon}|#{@herdr-shell-style}|#{@herdr-busy-icon}|#{@herdr-busy-style}' \
+		'#{@herdr-agent-working-icon}|#{@herdr-agent-working-style}|#{@herdr-agent-waiting-icon}|#{@herdr-agent-waiting-style}|#{@herdr-agent-idle-icon}|#{@herdr-agent-idle-style}|#{@herdr-agent-running-icon}|#{@herdr-agent-running-style}|#{@herdr-shell-icon}|#{@herdr-shell-style}|#{@herdr-busy-icon}|#{@herdr-busy-style}|#{@herdr-agent-context}|#{@herdr-agent-context-style}|#{@herdr-agent-context-warn}|#{@herdr-agent-context-warn-style}|#{@herdr-agent-context-high}|#{@herdr-agent-context-high-style}' \
 		2>/dev/null) || return
-	local wi ws ai as ii is ri rs si ss bi bs key
-	IFS='|' read -r wi ws ai as ii is ri rs si ss bi bs <<<"$values"
+	local wi ws ai as ii is ri rs si ss bi bs ac acs acw acws ach achs key
+	IFS='|' read -r wi ws ai as ii is ri rs si ss bi bs ac acs acw acws ach achs <<<"$values"
 	agent_icons=([working]=${wi:-●} [waiting]=${ai:-●} [idle]=${ii:-●} [running]=${ri:-◌} [shell]=${si:-\$} [busy]=${bi:-●})
 	agent_styles=(
 		[working]=${ws:-fg=brightyellow,bold} [waiting]=${as:-fg=brightred,bold}
 		[idle]=${is:-fg=brightgreen,bold} [running]=${rs:-dim}
 		[shell]=${ss:-dim} [busy]=${bs:-fg=brightmagenta,bold}
 	)
+	show_context=${ac:-on}
+	ctx_style=${acs:-dim}
+	ctx_warn=${acw:-60}
+	[[ $ctx_warn =~ ^[0-9]+$ ]] || ctx_warn=60
+	ctx_warn_style=${acws:-fg=brightyellow}
+	ctx_high=${ach:-80}
+	[[ $ctx_high =~ ^[0-9]+$ ]] || ctx_high=80
+	ctx_high_style=${achs:-fg=brightred,bold}
 	icon_w=0
 	for key in "${!agent_icons[@]}"; do
 		[[ ${agent_icons[$key]} == none ]] && continue

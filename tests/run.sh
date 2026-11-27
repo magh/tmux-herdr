@@ -126,7 +126,7 @@ t new-window -t t: -n agent 'sleep 1000'
 check "agent window gets a sidebar" sidebar_in t:agent
 agent_pane=$(t list-panes -t t:agent -F '#{pane_id} #{@herdr_sidebar}' | awk '$2 != "1" { print $1 }')
 socket=$(t display-message -p '#{socket_path}')
-agent_state() { TMUX="$socket,0,0" TMUX_PANE=$agent_pane "$ROOT/scripts/agent-state.sh" "$1" </dev/null; }
+agent_state() { TMUX="$socket,0,0" TMUX_PANE=$agent_pane "$ROOT/scripts/agent-state.sh" "$@" </dev/null; }
 t select-window -t t:first
 agent_line_has() { t capture-pane -p -t "$(sidebar_pane t:first)" | grep -q -- " agent .*$1 *\$"; }
 # Every agent state is a ● and they differ by colour: 91 bright red (waiting),
@@ -150,17 +150,51 @@ active_line_idle() { line_ball t:agent agent 92; }
 check "status ball keeps its colour on the active line" active_line_idle
 t select-window -t t:first
 
+# --- agent context usage ------------------------------------------------------
+agent_ctx_styled() { t capture-pane -ep -t "$(sidebar_pane t:first)" | grep -q -- " agent .*"$'\e'"\\[$1m$2% "; }
+agent_no_ctx() { ! t capture-pane -p -t "$(sidebar_pane t:first)" | grep -q -- " agent .*[0-9]% "; }
+
+agent_state context 42.6
+check "context usage is shown with default dim style below 60%" agent_ctx_styled 2 43
+check "context usage preserves agent status ball" agent_line_idle
+
+agent_state context 65
+check "context usage turns yellow at warn threshold" agent_ctx_styled 93 65
+
+agent_state context 85
+check "context usage turns red at high threshold" agent_ctx_styled 91 85
+
+agent_state working
+check "state update preserves existing context usage" agent_ctx_styled 91 85
+
+t set-option -g @herdr-agent-context off
+t run-shell "$ROOT/scripts/herdr.sh refresh"
+sleep 2.5
+check "context usage can be disabled via option" agent_no_ctx
+t set-option -g @herdr-agent-context on
+t run-shell "$ROOT/scripts/herdr.sh refresh"
+sleep 2.5
+check "context usage reappears when re-enabled" agent_ctx_styled 91 85
+
+agent_state context clear
+check "context clear hides context usage" agent_no_ctx
+
+agent_state idle 50
+check "state call with context argument sets both" agent_ctx_styled 2 50
+
 agent_state clear
 check "cleared agent falls back to busy" agent_line_busy
+check "clearing agent also clears context usage" agent_no_ctx
 
 t select-pane -t "$agent_pane" -T 'Some task - GitHub Copilot'
 t run-shell "$ROOT/scripts/herdr.sh refresh"
 check "copilot detected by pane title without hooks" agent_line_has ◌
 
 t select-pane -t "$agent_pane" -T plain
-t set-option -p -t "$agent_pane" @herdr_agent working \; set-option -p -t "$agent_pane" @herdr_agent_pid 999999999
+t set-option -p -t "$agent_pane" @herdr_agent working \; set-option -p -t "$agent_pane" @herdr_agent_pid 999999999 \; set-option -p -t "$agent_pane" @herdr_agent_ctx 77
 t run-shell "$ROOT/scripts/herdr.sh refresh"
 check "state from an agent that is no longer running is ignored" agent_line_busy
+check "context from an agent that is no longer running is ignored" agent_no_ctx
 
 t select-pane -t t:first.1 -T 'Old - GitHub Copilot'
 t run-shell "$ROOT/scripts/herdr.sh refresh"
@@ -211,6 +245,18 @@ check "codex wrapper leaves other panes untouched" shell_pane_clean
 codex_wrap "$codex_pane" idle "{\"cwd\":\"$codex_cwd\"}"
 codex_pane_idle() { [[ $(pane_agent "$codex_pane") == idle ]]; }
 check "codex wrapper keeps its own pane when it matches" codex_pane_idle
+
+TRANSCRIPT=$(mktemp)
+cat >"$TRANSCRIPT" <<'JSONL'
+{"type":"event_msg","payload":{"type":"task_started","model_context_window":200000}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":80000,"cached_input_tokens":50000,"output_tokens":4000,"total_tokens":84000},"model_context_window":200000}}}
+{"type":"event_msg","payload":{"type":"token_count","info":null}}
+JSONL
+pane_ctx() { t display-message -p -t "$1" '#{@herdr_agent_ctx}'; }
+codex_wrap "$codex_pane" idle "{\"cwd\":\"$codex_cwd\",\"transcript_path\":\"$TRANSCRIPT\"}"
+codex_pane_ctx() { [[ $(pane_ctx "$codex_pane") == 42 ]]; }
+check "codex wrapper reads context % from rollout transcript" codex_pane_ctx
+rm -f "$TRANSCRIPT"
 
 codex_wrap "$shell_pane" working '{"cwd":"/nonexistent-herdr-test"}'
 check "codex wrapper does not pollute a non-codex pane" shell_pane_clean

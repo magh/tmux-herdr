@@ -66,12 +66,98 @@ install_template() {
 	sed "s|@AGENT_STATE@|$AGENT_STATE|g" "$src" >"$dest"
 }
 
-# --- GitHub Copilot CLI: a dedicated hooks file --------------------------------
+# Installs or uninstalls a statusLine wrapper in a settings.json file (used by
+# Copilot CLI and Claude Code), wrapping and later restoring any pre-existing
+# user statusLine command. Preserves symlinked settings.json files.
+configure_statusline() {
+	local settings=$1 wrapper=$2 hook_cmd=$3
+	local orig_json="${wrapper%.sh}.orig.json"
+	local orig_cmd="${wrapper%.sh}.orig.cmd"
+	local wrapper_name
+	wrapper_name=$(basename "$wrapper")
+
+	if ((uninstall)); then
+		rm -f "$wrapper"
+		if [[ -f $settings ]]; then
+			python3 - "$settings" "$wrapper_name" "$orig_json" <<'PY'
+import json, os, sys
+
+path, wrapper_name, orig_json = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path, encoding="utf-8") as f:
+    text = f.read()
+if not text.strip():
+    sys.exit(0)
+data = json.loads(text)
+sl = data.get("statusLine")
+if not isinstance(sl, dict) or wrapper_name not in sl.get("command", ""):
+    sys.exit(0)
+
+if os.path.exists(orig_json):
+    with open(orig_json, encoding="utf-8") as f:
+        data["statusLine"] = json.load(f)
+else:
+    data.pop("statusLine", None)
+
+real = os.path.realpath(path)
+tmp = real + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+os.replace(tmp, real)
+PY
+		fi
+		rm -f "$orig_json" "$orig_cmd"
+		return
+	fi
+
+	install_template "$ROOT/integrations/statusline.sh" "$wrapper"
+	chmod +x "$wrapper"
+	mkdir -p "$(dirname "$settings")"
+	python3 - "$settings" "$wrapper_name" "$hook_cmd" "$orig_json" "$orig_cmd" <<'PY'
+import json, os, sys
+
+path, wrapper_name, hook_cmd, orig_json, orig_cmd = sys.argv[1:6]
+data = {}
+if os.path.exists(path):
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    data = json.loads(text) if text.strip() else {}
+
+sl = data.get("statusLine")
+if isinstance(sl, dict) and wrapper_name not in sl.get("command", ""):
+    with open(orig_json, "w", encoding="utf-8") as f:
+        json.dump(sl, f, indent=2)
+        f.write("\n")
+    with open(orig_cmd, "w", encoding="utf-8") as f:
+        f.write(sl.get("command", ""))
+    new_sl = dict(sl)
+    new_sl["type"] = "command"
+    new_sl["command"] = hook_cmd
+else:
+    new_sl = dict(sl) if isinstance(sl, dict) else {}
+    new_sl["type"] = "command"
+    new_sl["command"] = hook_cmd
+
+data["statusLine"] = new_sl
+real = os.path.realpath(path)
+tmp = real + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+os.replace(tmp, real)
+PY
+}
+
+# --- GitHub Copilot CLI: a dedicated hooks file + statusLine wrapper -----------
 install_copilot() {
 	local file="$COPILOT_DIR/hooks/$MARKER.json"
+	local settings="$COPILOT_DIR/settings.json"
+	local wrapper="$COPILOT_DIR/hooks/$MARKER-statusline.sh"
+	local hook_cmd='"${COPILOT_HOME:-$HOME/.copilot}/hooks/tmux-herdr-statusline.sh"'
 	if ((uninstall)); then
 		rm -f "$file"
-		echo "copilot: removed $file"
+		configure_statusline "$settings" "$wrapper" "$hook_cmd"
+		echo "copilot: removed $file and statusLine wrapper"
 		return
 	fi
 	hook() {
@@ -94,7 +180,9 @@ install_copilot() {
   }
 }
 EOF
-	echo "copilot: installed $file"
+	[[ -f $settings ]] && cp "$settings" "$settings.$MARKER.bak"
+	configure_statusline "$settings" "$wrapper" "$hook_cmd"
+	echo "copilot: installed $file and statusLine wrapper in $settings"
 }
 
 # --- Codex CLI: hooks block in config.toml -------------------------------------
@@ -179,13 +267,16 @@ EOF
 # --- Claude Code: merged into settings.json ------------------------------------
 install_claude() {
 	local file="$CLAUDE_DIR/settings.json"
-	if ((uninstall)) && [[ ! -f $file ]]; then
+	local wrapper="$CLAUDE_DIR/$MARKER-statusline.sh"
+	local hook_cmd='"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tmux-herdr-statusline.sh"'
+	if ((uninstall)) && [[ ! -f $file && ! -e $wrapper ]]; then
 		echo "claude: nothing to remove"
 		return
 	fi
 	mkdir -p "$CLAUDE_DIR"
 	[[ -f $file ]] && cp "$file" "$file.$MARKER.bak"
-	python3 - "$file" "$AGENT_STATE" "$MARKER" "$uninstall" <<'PY'
+	if [[ -f $file ]] || ((!uninstall)); then
+		python3 - "$file" "$AGENT_STATE" "$MARKER" "$uninstall" <<'PY'
 import json, os, shlex, sys
 
 path, agent_state, marker, uninstall = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
@@ -235,15 +326,19 @@ if hooks:
 else:
     data.pop("hooks", None)
 
-with open(path + ".tmp", "w", encoding="utf-8") as f:
+real = os.path.realpath(path)
+tmp = real + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
     json.dump(data, f, indent=2)
     f.write("\n")
-os.replace(path + ".tmp", path)
+os.replace(tmp, real)
 PY
+	fi
+	configure_statusline "$file" "$wrapper" "$hook_cmd"
 	if ((uninstall)); then
-		echo "claude: removed hooks from $file"
+		echo "claude: removed hooks and statusLine wrapper from $file"
 	else
-		echo "claude: installed hooks in $file (backup: $file.$MARKER.bak)"
+		echo "claude: installed hooks and statusLine wrapper in $file (backup: $file.$MARKER.bak)"
 	fi
 }
 
