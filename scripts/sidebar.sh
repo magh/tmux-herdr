@@ -28,10 +28,13 @@ ctx_high_style=fg=brightred,bold
 
 # Per pane "state/pid/ctx/command " tokens: state, pid and context % come from
 # pane options set by agent hooks, else "running" if the pane looks like a known
-# agent (Copilot runs as node, so it's matched by title). Sidebar panes are
-# skipped.
+# agent (Copilot runs as node, so it's matched by title). Copilot also fires
+# agentStop (idle) while attached background shells/tasks are still running, so
+# its "Waiting for background ..." title keeps the pane in "working". Sidebar
+# panes are skipped.
 AGENT_DETECT='#{||:#{m:*GitHub Copilot,#{pane_title}},#{m/r:^(claude|codex|opencode|pi|hermes)$,#{pane_current_command}}}'
-AGENT_FORMAT="#{P:#{?@herdr_sidebar,,#{?@herdr_agent,#{@herdr_agent},#{?${AGENT_DETECT},running,none}}/#{@herdr_agent_pid}/#{@herdr_agent_ctx}/#{pane_current_command} }}"
+COPILOT_BG_WAIT='#{&&:#{==:#{@herdr_agent},idle},#{m/r:(^| - )Waiting for background .* - GitHub Copilot$,#{pane_title}}}'
+AGENT_FORMAT="#{P:#{?@herdr_sidebar,,#{?${COPILOT_BG_WAIT},working,#{?@herdr_agent,#{@herdr_agent},#{?${AGENT_DETECT},running,none}}}/#{@herdr_agent_pid}/#{@herdr_agent_ctx}/#{pane_current_command} }}"
 SHELL_RE='^-?(ba|z|fi|k|tc|c|da|nu|a)?sh$'
 
 trap 'dirty=1' USR1 WINCH

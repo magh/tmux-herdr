@@ -190,6 +190,29 @@ t select-pane -t "$agent_pane" -T 'Some task - GitHub Copilot'
 t run-shell "$ROOT/scripts/herdr.sh refresh"
 check "copilot detected by pane title without hooks" agent_line_has ◌
 
+agent_state idle
+t select-pane -t "$agent_pane" -T 'Some task - Waiting for background shells - GitHub Copilot'
+t run-shell "$ROOT/scripts/herdr.sh refresh"
+check "idle copilot waiting for background shells is shown as working" agent_line_working
+
+t select-pane -t "$agent_pane" -T 'Waiting for background agents - GitHub Copilot'
+t run-shell "$ROOT/scripts/herdr.sh refresh"
+check "idle copilot waiting for background agents without prefix is shown as working" agent_line_working
+
+agent_state waiting
+check "waiting copilot stays waiting while background shells run" agent_line_waiting
+
+agent_state idle
+t select-pane -t "$agent_pane" -T 'Some task - GitHub Copilot'
+t run-shell "$ROOT/scripts/herdr.sh refresh"
+check "copilot returns to idle once background title clears" agent_line_idle
+
+t select-pane -t "$agent_pane" -T 'Some task - Waiting for background shells - GitHub Copilot'
+t set-option -p -t "$agent_pane" @herdr_agent idle \; set-option -p -t "$agent_pane" @herdr_agent_pid 999999999
+t run-shell "$ROOT/scripts/herdr.sh refresh"
+check "stale copilot background-waiting state with dead pid is ignored" agent_line_busy
+agent_state clear
+
 t select-pane -t "$agent_pane" -T plain
 t set-option -p -t "$agent_pane" @herdr_agent working \; set-option -p -t "$agent_pane" @herdr_agent_pid 999999999 \; set-option -p -t "$agent_pane" @herdr_agent_ctx 77
 t run-shell "$ROOT/scripts/herdr.sh refresh"
